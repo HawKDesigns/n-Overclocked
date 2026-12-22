@@ -1,0 +1,17 @@
+# ReXGlue project manifest for N+ (XBLA, title 5841085C).
+# Codegen validates default.xex v0.0.1.4 (2007-12-26) with no extra function entries.
+
+[project]
+name = "nplus"
+sdk_version = "0.13.1"
+game_root = "assets"
+hook_sources = ["src"]
+
+[entrypoint]
+file_path = "assets/default.xex"
+out_directory_path = "generated/default"
+includes = []
+# The CRT's setjmp/longjmp, used by the image decoders linked into the game
+# (D3DX texture loading). Without these, a decoder error unwinds into garbage.
+setjmp_address = 0x824839D0
+longjmp_address = 0x824836B0

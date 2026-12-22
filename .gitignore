@@ -1,0 +1,17 @@
+# User-supplied and generated game content
+game/*.zip
+dlc/*.zip
+work/
+user/
+project/assets/
+project/generated/
+project/shaders_out/
+# Build output
+project/out/
+launcher/build/
+thirdparty/rexglue-sdk/out/
+NPlusLauncher.exe
+NPlusLauncher
+launcher_settings.ini
+*.pe
+*.xref.pkl

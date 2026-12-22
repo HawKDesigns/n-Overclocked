@@ -1,0 +1,12 @@
+Changes NPlusRecomp makes to the vendored ReXGlue SDK. The launcher rebuilds the
+SDK automatically whenever this file changes, so add a line for every patch.
+
+1. src/xam/content_manager.cpp: ListContent also lists STFS package files
+   (CON/LIVE/PIRS) and names them from the package header. Marketplace DLC is
+   installed as package files, which ContentPackage already mounts read-only;
+   without this the N+ level packs never appeared in the category menu.
+
+2. include/rex/hid/input_system.h, src/hid/input_system.cpp: a hid.pad_remap
+   setting (TITLE=PAD pairs) applied to controller readings before they are
+   merged, so N+'s CONTROL SETTINGS page can remap controller buttons without
+   touching the keyboard and mouse bindings.
