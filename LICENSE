@@ -1,6 +1,10 @@
 MIT License
 
+<<<<<<< HEAD
 Copyright (c) 2026 N(#)+ Overclocked contributors
+=======
+Copyright (c) 2026 HawKDesigns
+>>>>>>> b22896f4b253c4d53d575beee8339ee2f879481c
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,8 +23,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+<<<<<<< HEAD
 
 This licence covers the source code in this repository outside `thirdparty/`.
 Each project in `thirdparty/` keeps its own licence (see THIRD_PARTY_NOTICES.md).
 It grants no rights to N+ itself or to any game content, which remain the
 property of their owners.
+=======
+>>>>>>> b22896f4b253c4d53d575beee8339ee2f879481c
