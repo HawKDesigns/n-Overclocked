@@ -1,4 +1,4 @@
-// N+ Recomp launcher.
+// N(#)+ Overclocked launcher.
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -7,8 +7,11 @@
 #include <cmath>
 #include <deque>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "imgui.h"
@@ -19,6 +22,7 @@
 #include "stfs_package.h"
 #include "pipeline.h"
 #include "proc_runner.h"
+#include "release.h"
 
 namespace fs = std::filesystem;
 using namespace launcher;
@@ -56,17 +60,67 @@ std::vector<DisplayInfo> QueryDisplays() {
   return out;
 }
 
-fs::path FindRoot() {
-  // The launcher lives in the repository root next to game/, dlc/ and project/.
+struct RootInfo {
+  fs::path root;
+  bool managed = false;  // a release launcher's install folder, filled from the release's source zip
+};
+
+RootInfo FindRoot() {
+  // Inside a source tree (a clone, or build_launcher.bat's output) the launcher builds that tree.
   fs::path base = SDL_GetBasePath() ? fs::path(SDL_GetBasePath()) : fs::current_path();
   for (fs::path p = base; !p.empty(); p = p.parent_path()) {
-    if (fs::exists(p / "project" / "CMakeLists.txt") && fs::exists(p / "thirdparty")) return p;
+    if (fs::exists(p / "project" / "CMakeLists.txt") && fs::exists(p / "thirdparty"))
+      // A release launcher placed inside its own install folder keeps updating it.
+      return {p, BuiltRelease().IsRelease() && !InstalledSourceVersion(p).empty()};
     if (p == p.parent_path()) break;
   }
+  // A release launcher works in its install folder and downloads the source there.
+  if (BuiltRelease().IsRelease()) {
+    fs::path saved = SavedInstallDir();
+    return {saved.empty() ? DefaultInstallDir() : saved, true};
+  }
 #ifdef NPLUS_ROOT_HINT
-  if (fs::exists(fs::path(NPLUS_ROOT_HINT) / "project")) return fs::path(NPLUS_ROOT_HINT);
+  if (fs::exists(fs::path(NPLUS_ROOT_HINT) / "project")) return {fs::path(NPLUS_ROOT_HINT), false};
 #endif
-  return base;
+  return {base, false};
+}
+
+std::unique_ptr<Pipeline> MakePipeline(const RootInfo& r) {
+  Paths p = MakePaths(r.root);
+  p.managed_source = r.managed;
+  return std::make_unique<Pipeline>(p);
+}
+
+std::vector<fs::path> ZipsIn(const fs::path& dir) {
+  std::vector<fs::path> out;
+  std::error_code ec;
+  for (auto& e : fs::directory_iterator(dir, ec)) {
+    std::string ext = e.path().extension().string();
+    if (e.is_regular_file(ec) && (ext == ".zip" || ext == ".ZIP")) out.push_back(e.path());
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+void OpenFolder(const fs::path& dir) {
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  std::string url = "file:///" + GenericUtf8(dir);
+  SDL_OpenURL(url.c_str());
+}
+
+// SDL's file dialogs answer on their own thread; picks wait here for the next frame.
+struct Picks {
+  std::mutex m;
+  std::vector<fs::path> game, dlc, folder;
+};
+Picks g_picks;
+
+void SDLCALL OnPicked(void* which, const char* const* list, int) {
+  if (!list) return;
+  std::lock_guard lock(g_picks.m);
+  auto& out = which == &g_picks.game ? g_picks.game : which == &g_picks.dlc ? g_picks.dlc : g_picks.folder;
+  for (; *list; ++list) out.push_back(Utf8Path(*list));
 }
 
 ImVec4 StateColor(StepState s) {
@@ -138,11 +192,11 @@ void StyleUI() {
 
 int main(int, char**) {
   if (!SDL_Init(SDL_INIT_VIDEO)) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "N+ Recomp", SDL_GetError(), nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "N(#)+ Overclocked", SDL_GetError(), nullptr);
     return 1;
   }
   const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-  SDL_Window* window = SDL_CreateWindow("N+ Recomp Launcher", int(980 * std::max(1.0f, scale)),
+  SDL_Window* window = SDL_CreateWindow("N(#)+ Overclocked Launcher", int(980 * std::max(1.0f, scale)),
                                         int(680 * std::max(1.0f, scale)), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
   SDL_SetRenderVSync(renderer, 1);
@@ -158,20 +212,40 @@ int main(int, char**) {
   ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
   ImGui_ImplSDLRenderer3_Init(renderer);
 
-  const fs::path root = FindRoot();
-  const fs::path settings_file = root / "launcher_settings.ini";
+  RootInfo root = FindRoot();
+  const ReleaseInfo& release = BuiltRelease();
+  std::unique_ptr<Pipeline> pipeline_ptr = MakePipeline(root);
+  fs::path settings_file = root.root / "launcher_settings.ini";
   Config config;
-  config.Load(settings_file);
-  Pipeline pipeline(MakePaths(root));
-  const Paths& paths = pipeline.GetPaths();
-  // Settings changed inside the game since the last launch become the launcher's.
-  if (config.ImportGameOverrides(paths.game_exe.parent_path() / "nplus_overrides.toml")) config.Save(settings_file);
   std::error_code ec;
-  fs::create_directories(paths.game_dir, ec);
-  fs::create_directories(paths.dlc_dir, ec);
+  auto open_root = [&] {
+    settings_file = root.root / "launcher_settings.ini";
+    config = Config();
+    config.Load(settings_file);
+    const Paths& p = pipeline_ptr->GetPaths();
+    // Settings changed inside the game since the last launch become the launcher's.
+    if (config.ImportGameOverrides(p.game_exe.parent_path() / "nplus_overrides.toml")) config.Save(settings_file);
+    fs::create_directories(p.game_dir, ec);
+    fs::create_directories(p.dlc_dir, ec);
+  };
+  open_root();
+
+  // Release launchers check once for a newer release.
+  std::mutex update_mutex;
+  std::string update_tag, update_url;
+  std::thread update_thread;
+  if (release.IsRelease()) {
+    update_thread = std::thread([&] {
+      std::string tag, url;
+      if (LatestRelease(release.repo, &tag, &url) && IsNewer(tag, release.version)) {
+        std::lock_guard lock(update_mutex);
+        update_tag = tag, update_url = url;
+      }
+    });
+  }
 
   auto displays = QueryDisplays();
-  Pipeline::Tools tools = pipeline.CheckTools();
+  Pipeline::Tools tools = pipeline_ptr->CheckTools();
   std::deque<std::string> log;
   bool scroll_log = false;
   bool settings_dirty = false;
@@ -179,13 +253,8 @@ int main(int, char**) {
   BuildOptions options;
   options.xenos_fallback = config.game.xenos_fallback_build;
 
-  auto game_built = [&] { return fs::exists(paths.game_exe); };
-  auto count_zips = [&](const fs::path& d) {
-    int n = 0;
-    for (auto& e : fs::directory_iterator(d, ec))
-      if (e.path().extension() == ".zip" || e.path().extension() == ".ZIP") ++n;
-    return n;
-  };
+  auto game_built = [&] { return fs::exists(pipeline_ptr->GetPaths().game_exe); };
+  bool ask_install_tools = false;
 
   bool done = false;
   while (!done) {
@@ -195,6 +264,36 @@ int main(int, char**) {
       if (ev.type == SDL_EVENT_QUIT) done = true;
       if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && ev.window.windowID == SDL_GetWindowID(window)) done = true;
     }
+    Pipeline& pipeline = *pipeline_ptr;
+    const Paths& paths = pipeline.GetPaths();
+    // Files picked in the dialogs are copied in, so the originals can go anywhere.
+    {
+      std::lock_guard lock(g_picks.m);
+      auto copy_in = [&](const fs::path& from, const fs::path& dir) {
+        fs::create_directories(dir, ec);
+        fs::copy_file(from, dir / from.filename(), fs::copy_options::overwrite_existing, ec);
+        status = ec ? "Could not copy " + PathUtf8(from.filename()) + ": " + ec.message()
+                    : "Added " + PathUtf8(from.filename());
+      };
+      if (!g_picks.game.empty()) {
+        for (auto& z : ZipsIn(paths.game_dir))
+          if (z.filename() != g_picks.game.front().filename()) fs::remove(z, ec);
+        copy_in(g_picks.game.front(), paths.game_dir);
+      }
+      for (auto& d : g_picks.dlc) copy_in(d, paths.dlc_dir);
+      if (!g_picks.folder.empty() && root.managed && InstalledSourceVersion(root.root).empty()) {
+        fs::path dir = g_picks.folder.front();
+        if (dir.filename() != "NPlusOverclocked") dir /= "NPlusOverclocked";
+        SaveInstallDir(dir);
+        root.root = dir;
+        pipeline_ptr = MakePipeline(root);
+        open_root();
+        status = "Install folder: " + PathUtf8(dir);
+      }
+      g_picks.game.clear(), g_picks.dlc.clear(), g_picks.folder.clear();
+    }
+    if (&pipeline != pipeline_ptr.get()) continue;  // the folder changed; draw next frame
+
     for (auto& l : pipeline.TakeLog()) {
       log.push_back(l);
       scroll_log = true;
@@ -210,18 +309,61 @@ int main(int, char**) {
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
 
-    ImGui::TextColored(ImVec4(0.95f, 0.95f, 0.95f, 1), "N+ Recomp");
+    ImGui::TextColored(ImVec4(0.95f, 0.95f, 0.95f, 1), "N(#)+ Overclocked");
     ImGui::SameLine();
-    ImGui::TextDisabled("  Xbox 360 XBLA (5841085C) - ReXGlue + Plume");
+    ImGui::TextDisabled(release.IsRelease() ? "  v%s  -  N+ (Xbox 360 XBLA) recompiled with ReXGlue + Plume"
+                                            : "  %s build  -  N+ (Xbox 360 XBLA) recompiled with ReXGlue + Plume",
+                        release.version.c_str());
+    {
+      std::lock_guard lock(update_mutex);
+      if (!update_tag.empty()) {
+        ImGui::TextColored(ImVec4(0.98f, 0.76f, 0.25f, 1), "%s is out.", update_tag.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Get the new launcher")) SDL_OpenURL(update_url.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("It updates the source here and rebuilds only what changed.");
+      }
+    }
 
     // ---- Action bar.
     const bool running = pipeline.Running();
     ImGui::BeginDisabled(running);
-    if (ImGui::Button(game_built() ? "Rebuild" : "Build", ImVec2(130, 0))) {
+    auto start_build = [&](bool install_tools) {
       config.game.xenos_fallback_build = options.xenos_fallback;
       config.Save(settings_file);
-      pipeline.Start(options, config);
+      BuildOptions o = options;
+      o.install_tools = install_tools;
+      pipeline.Start(o, config);
       log.clear();
+    };
+    if (ImGui::Button(game_built() ? "Rebuild" : "Build", ImVec2(130, 0))) {
+      tools = pipeline.CheckTools();
+#if defined(_WIN32)
+      if (!tools.ok && !tools.unzip.empty()) ask_install_tools = true;
+      else
+#endif
+        start_build(false);
+    }
+    if (ask_install_tools) {
+      ImGui::OpenPopup("Install build tools");
+      ask_install_tools = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(560, 0));
+    if (ImGui::BeginPopupModal("Install build tools", nullptr, ImGuiWindowFlags_NoResize)) {
+      ImGui::TextWrapped("N(#)+ Overclocked is compiled on your PC from your own copy of N+, which needs "
+                         "Microsoft's free C++ Build Tools with Clang. They were not found:");
+      ImGui::Spacing();
+      ImGui::TextDisabled("%s", tools.problems.c_str());
+      ImGui::TextWrapped("Install Visual Studio Build Tools 2026 now? Windows asks for permission, then the "
+                         "Visual Studio Installer downloads a few GB. The build carries on when it finishes.");
+      ImGui::Spacing();
+      if (ImGui::Button("Install and build", ImVec2(180, 0))) {
+        start_build(true);
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel", ImVec2(100, 0))) ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!game_built());
@@ -253,15 +395,63 @@ int main(int, char**) {
     if (ImGui::BeginTabBar("tabs")) {
       // ================================================================= Setup
       if (ImGui::BeginTabItem("Setup")) {
+        if (root.managed) {
+          ImGui::SeparatorText("Install folder");
+          const std::string have = InstalledSourceVersion(root.root);
+          ImGui::TextUnformatted(PathUtf8(root.root).c_str());
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Open##root")) OpenFolder(root.root);
+          if (have.empty()) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(running);
+            if (ImGui::SmallButton("Change...")) {
+              std::string start = PathUtf8(root.root.parent_path());
+              SDL_ShowOpenFolderDialog(OnPicked, &g_picks.folder, window, start.c_str(), false);
+            }
+            ImGui::EndDisabled();
+            ImGui::TextDisabled("Build downloads the v%s source here (about 140 MB); the build needs a few GB here.",
+                                release.version.c_str());
+          } else if (have != release.version) {
+            ImGui::TextColored(ImVec4(0.98f, 0.76f, 0.25f, 1), "Source v%s installed; Build updates it to v%s.",
+                               have.c_str(), release.version.c_str());
+          } else {
+            ImGui::TextDisabled("Source v%s installed. Saves are in user\\, your game and level packs in game\\ and dlc\\.",
+                                have.c_str());
+          }
+        }
+
         ImGui::SeparatorText("Your files");
-        int games = count_zips(paths.game_dir), dlcs = count_zips(paths.dlc_dir);
-        ImGui::TextColored(games ? ImVec4(0.45f, 0.85f, 0.45f, 1) : ImVec4(1, 0.5f, 0.4f, 1), "%s", games ? "Found" : "Missing");
+        static const SDL_DialogFileFilter kZip[] = {{"Zip files", "zip"}};
+        const float kCol = 120 * ImGui::GetIO().FontGlobalScale;
+        auto games = ZipsIn(paths.game_dir), dlcs = ZipsIn(paths.dlc_dir);
+        ImGui::TextColored(games.empty() ? ImVec4(1, 0.5f, 0.4f, 1) : ImVec4(0.45f, 0.85f, 0.45f, 1), "%s",
+                           games.empty() ? "Missing" : "Game");
+        ImGui::SameLine(kCol);
+        ImGui::TextUnformatted(games.empty() ? "your N+ XBLA zip (it holds 5841085C\\000D0000\\...)"
+                                             : PathUtf8(games.front().filename()).c_str());
         ImGui::SameLine();
-        ImGui::Text("game zip in  %s", paths.game_dir.string().c_str());
-        ImGui::TextColored(ImVec4(0.6f, 0.75f, 1, 1), "%d DLC", dlcs);
+        ImGui::BeginDisabled(running);
+        if (ImGui::SmallButton(games.empty() ? "Choose..." : "Change...##game"))
+          SDL_ShowOpenFileDialog(OnPicked, &g_picks.game, window, kZip, 1, nullptr, false);
+        ImGui::EndDisabled();
+        ImGui::TextColored(ImVec4(0.6f, 0.75f, 1, 1), "Level packs");
+        ImGui::SameLine(kCol);
+        if (dlcs.empty()) ImGui::TextDisabled("none (optional)");
+        for (size_t i = 0; i < dlcs.size(); ++i) {
+          if (i) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + kCol - ImGui::GetStyle().WindowPadding.x);
+          ImGui::TextUnformatted(PathUtf8(dlcs[i].filename()).c_str());
+          ImGui::SameLine();
+          ImGui::BeginDisabled(running);
+          if (ImGui::SmallButton(("Remove##dlc" + std::to_string(i)).c_str())) fs::remove(dlcs[i], ec);
+          ImGui::EndDisabled();
+        }
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + kCol - ImGui::GetStyle().WindowPadding.x);
+        ImGui::BeginDisabled(running);
+        if (ImGui::SmallButton("Add level packs..."))
+          SDL_ShowOpenFileDialog(OnPicked, &g_picks.dlc, window, kZip, 1, nullptr, true);
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::Text("zip(s) in  %s", paths.dlc_dir.string().c_str());
-        if (ImGui::SmallButton("Rescan")) {}
+        if (ImGui::SmallButton("Open folders")) OpenFolder(paths.game_dir.parent_path());
 
         ImGui::SeparatorText("Toolchain");
         if (tools.ok) {
@@ -454,7 +644,9 @@ int main(int, char**) {
     SDL_RenderPresent(renderer);
   }
 
-  pipeline.Cancel();
+  pipeline_ptr->Cancel();
+  pipeline_ptr.reset();
+  if (update_thread.joinable()) update_thread.join();
   ImGui_ImplSDLRenderer3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();

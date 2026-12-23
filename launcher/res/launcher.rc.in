@@ -1,0 +1,28 @@
+// Icon and version details shown in Explorer (filled in by CMake).
+#include <winver.h>
+
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/res/nplus.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @NPLUS_V0@,@NPLUS_V1@,@NPLUS_V2@,@NPLUS_V3@
+ PRODUCTVERSION @NPLUS_V0@,@NPLUS_V1@,@NPLUS_V2@,@NPLUS_V3@
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "N(#)+ Overclocked Launcher"
+      VALUE "ProductName", "N(#)+ Overclocked"
+      VALUE "FileVersion", "@NPLUS_VERSION@"
+      VALUE "ProductVersion", "@NPLUS_VERSION@"
+      VALUE "OriginalFilename", "NPlusLauncher.exe"
+      VALUE "LegalCopyright", "MIT licence. Unofficial fan project, not affiliated with Metanet Software."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

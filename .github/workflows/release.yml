@@ -1,0 +1,90 @@
+# Builds a release when a version tag is pushed:
+#
+#   git tag v1.0
+#   git push origin v1.0
+#
+# It attaches two files to the GitHub release for that tag:
+#   NPlusLauncher.exe                       what players download
+#   NPlusOverclocked-source-v1.0.zip        the source the launcher downloads and builds
+#
+# The launcher has the zip's address and SHA-256 built in, so each launcher only
+# ever installs the source of its own release. To rebuild an existing tag, run
+# this workflow by hand (Actions -> Release -> Run workflow) and give the tag.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, e.g. v1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Keep files exactly as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ ! "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Tags must look like v1.0 or v1.2.3 (got $tag)"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Source zip
+        id: src
+        shell: bash
+        run: |
+          name="NPlusOverclocked-source-${{ steps.v.outputs.tag }}.zip"
+          # git archive is reproducible for a commit, so re-running gives the same hash.
+          git archive --format=zip --prefix=src/ -o "$name" HEAD
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sha256sum "$name" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          ls -l "$name"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build the launcher
+        shell: cmd
+        run: |
+          cmake -S launcher -B launcher\build -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DNPLUS_RELEASE=ON ^
+            -DNPLUS_VERSION=${{ steps.v.outputs.version }} ^
+            -DNPLUS_REPO=${{ github.repository }} ^
+            -DNPLUS_SOURCE_URL=https://github.com/${{ github.repository }}/releases/download/${{ steps.v.outputs.tag }}/${{ steps.src.outputs.name }} ^
+            -DNPLUS_SOURCE_SHA256=${{ steps.src.outputs.sha }} || exit /b 1
+          cmake --build launcher\build || exit /b 1
+          dir NPlusLauncher.exe
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.v.outputs.tag }}"
+          files=(NPlusLauncher.exe "${{ steps.src.outputs.name }}")
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --title "N(#)+ Overclocked $tag" \
+              --notes-file .github/release-notes.md --generate-notes
+          fi

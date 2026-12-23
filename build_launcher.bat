@@ -26,8 +26,7 @@ cmake --build "%ROOT%launcher\build" || (pause & exit /b 1)
 
 echo.
 echo Built %ROOT%NPlusLauncher.exe
-echo 1. Put the N+ XBLA zip in   %ROOT%game
-echo 2. Put the level pack zips in %ROOT%dlc
-echo 3. Run NPlusLauncher.exe and press Build.
+echo 1. In the launcher, choose your N+ XBLA zip (and level packs, if you have them)
+echo 2. Press Build, then Play
 start "" "%ROOT%NPlusLauncher.exe"
 endlocal

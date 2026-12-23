@@ -1,4 +1,4 @@
-# N+ Recomp (Xbox 360 XBLA → Windows 11)
+# N(#)+ Overclocked: N+ Recomp (Xbox 360 XBLA → Windows 11)
 
 A static recompilation of **N+** for Xbox Live Arcade (title `5841085C`, `default.xex` v0.0.1.4)
 built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), with a native
@@ -6,21 +6,41 @@ built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), with a nativ
 
 No game files are included. You supply your own XBLA package and level packs.
 
-## Quick start
+## Playing
+
+1. Download **NPlusLauncher.exe** from the
+   [latest release](https://github.com/HawKDesigns/n-Overclocked/releases/latest) and run it.
+2. Under **Your files**, choose your N+ XBLA zip (the one holding `5841085C\000D0000\<package>`), and add
+   the level pack zips if you have them.
+3. Press **Build**. The launcher downloads the source of its release, offers to install Microsoft's free
+   **C++ Build Tools** with Clang if they are missing (Windows asks for permission), and compiles the game
+   on your PC. The first build takes roughly 20–60 minutes; later builds are incremental.
+4. Pick your graphics settings and press **Play**.
+
+The launcher works in `%LOCALAPPDATA%\NPlusOverclocked` (choose another folder before the first build if
+you like): `game\` and `dlc\` hold copies of your zips, `user\` your saves. A newer launcher updates the
+source in place, keeps saves and settings, and rebuilds only what changed. It tells you when a new
+release is out.
+
+## Building from source
 
 1. Install **Visual Studio 2026** (2022 works if its Clang is 20+) with **Desktop development with C++**,
-   and under *Optional* tick **C++ Clang Compiler for Windows**.
-2. Run `build_launcher.bat`. It builds `NPlusLauncher.exe` in this folder and opens it.
-3. Put the game zip (`N+ World XBLA.zip`) in `game\` and the level pack zips in `dlc\`.
-4. Press **Build**. The first build compiles the ReXGlue SDK and then the recompiled game; expect
-   20–60 minutes depending on the machine. Later rebuilds are incremental.
-5. Pick your graphics settings and press **Play**.
+   and under *Optional* tick **C++ Clang Compiler for Windows**. (Or skip this: the launcher offers to
+   install the Build Tools when you press Build.)
+2. Clone this repository and run `build_launcher.bat`. It builds `NPlusLauncher.exe` in the repository
+   folder and opens it. A launcher inside a source tree builds that tree; it never downloads anything.
+3. Choose your game zip and level packs (they are copied to `game\` and `dlc\`), press **Build**, then **Play**.
+
+To publish a release, push a version tag (`git tag v1.0`, `git push origin v1.0`). The
+[release workflow](.github/workflows/release.yml) builds the standalone launcher and the source zip on
+GitHub and attaches both to the release. See [docs/BUILD.md](docs/BUILD.md#making-a-release).
 
 ## What the launcher does
 
 | Step | What happens |
 |---|---|
-| Check toolchain | Finds Visual Studio, Clang 20+, CMake, Ninja and Windows' `tar.exe` |
+| Get the source | Release launchers only: downloads their release's source zip, checks its SHA-256 and copies it into the install folder, replacing only files that changed |
+| Check toolchain | Finds Visual Studio, Clang 20+, CMake, Ninja and Windows' `tar.exe`; offers to install Visual Studio Build Tools 2026 if they are missing |
 | Check zips | Finds the game zip in `game\` and any DLC zips in `dlc\` |
 | Unpack game package | Unzips and verifies the STFS package (title `5841085C`, type `000D0000`) |
 | Install DLC | Copies each level pack (type `00000002`) to `user\0000000000000000\5841085C\00000002\`; they appear in Single Player → Select Category as N+ LEVELPACK 1-3 |
@@ -137,6 +157,7 @@ These need the native renderer (the Xenos fallback shows the menu row but draws 
 game/          your N+ XBLA zip
 dlc/           your level pack zips
 launcher/      launcher source (SDL3 + Dear ImGui)
+.github/       release workflow and release notes
 project/       the recomp: CMake project, manifest, hooks, Plume renderer, effect runtime
 tools/fxconv/  .fx (D3D9 effects) → SM6 HLSL + DXIL/SPIR-V + JSON
 tools/re/      static-analysis helpers used to map the hook addresses

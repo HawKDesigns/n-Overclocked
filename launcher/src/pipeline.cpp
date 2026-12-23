@@ -6,6 +6,8 @@
 #include <iterator>
 #include <sstream>
 
+#include "release.h"
+#include "sha256.h"
 #include "stfs_package.h"
 
 namespace launcher {
@@ -105,7 +107,7 @@ Paths MakePaths(const fs::path& root) {
 }
 
 Pipeline::Pipeline(Paths paths) : paths_(std::move(paths)) {
-  for (const char* n : {"Check toolchain", "Check game and DLC zips", "Unpack game package", "Install DLC",
+  for (const char* n : {"Get the source", "Check toolchain", "Check game and DLC zips", "Unpack game package", "Install DLC",
                         "Build ReXGlue SDK", "Extract game files", "Configure recomp project",
                         "Convert game shaders", "Recompile and build N+", "Write game settings"})
     steps_.push_back({n, "", StepState::kPending});
@@ -190,10 +192,16 @@ Pipeline::Tools Pipeline::CheckTools() {
   fs::path vswhere = fs::path(pf86 ? pf86 : "C:\\Program Files (x86)") / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
   std::string vs_path;
   if (fs::exists(vswhere)) {
-    RunOptions o;
-    Run(vswhere, {"-latest", "-prerelease", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                  "-property", "installationPath"}, o,
-        [&](const std::string& l) { if (vs_path.empty() && !l.empty()) vs_path = l; });
+    // Prefer an instance with Visual Studio's Clang; fall back to any with the C++ tools.
+    for (bool clang : {true, false}) {
+      std::vector<std::string> args = {"-latest", "-prerelease", "-products", "*", "-requires",
+                                       "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"};
+      if (clang) args.push_back("Microsoft.VisualStudio.Component.VC.Llvm.Clang");
+      for (const char* a : {"-property", "installationPath"}) args.push_back(a);
+      RunOptions o;
+      Run(vswhere, args, o, [&](const std::string& l) { if (vs_path.empty() && !l.empty()) vs_path = l; });
+      if (!vs_path.empty()) break;
+    }
   }
   if (vs_path.empty()) {
     problems += "Visual Studio with the 'Desktop development with C++' workload was not found.\n";
@@ -276,23 +284,81 @@ void Pipeline::Worker(BuildOptions options, Config config) {
       ok = false;
     }
   };
-  run(0, [&] { return StepTools(); });
-  run(1, [&] { return StepInputs(); });
-  run(2, [&] { return StepUnpack(); });
-  run(3, [&] { return StepDlc(); });
-  run(4, [&] { return StepSdk(options.rebuild_sdk); });
-  run(5, [&] { return StepDumpGame(); });
-  run(6, [&] { return StepConfigure(options.clean_game, options.xenos_fallback); });
-  run(7, [&] { return StepShaders(); });
-  run(8, [&] { return StepBuildGame(); });
-  run(9, [&] { return StepWriteConfig(config); });
+  run(0, [&] { return StepSource(); });
+  run(1, [&] { return StepTools(options.install_tools); });
+  run(2, [&] { return StepInputs(); });
+  run(3, [&] { return StepUnpack(); });
+  run(4, [&] { return StepDlc(); });
+  run(5, [&] { return StepSdk(options.rebuild_sdk); });
+  run(6, [&] { return StepDumpGame(); });
+  run(7, [&] { return StepConfigure(options.clean_game, options.xenos_fallback); });
+  run(8, [&] { return StepShaders(); });
+  run(9, [&] { return StepBuildGame(); });
+  run(10, [&] { return StepWriteConfig(config); });
   Log(ok ? "=== Done. Press Play." : "=== Stopped. See the log above for the failing step.");
   succeeded_ = ok;
   running_ = false;
 }
 
-bool Pipeline::StepTools() {
+bool Pipeline::StepSource() {
+  const ReleaseInfo& rel = BuiltRelease();
+  if (!paths_.managed_source) {
+    SetStep(0, StepState::kSkipped, "building the source tree beside the launcher");
+    return true;
+  }
+  const std::string have = InstalledSourceVersion(paths_.root);
+  if (have == rel.version && fs::exists(paths_.project_dir / "CMakeLists.txt")) {
+    SetStep(0, StepState::kSkipped, "v" + have + " installed");
+    return true;
+  }
+  Log(have.empty() ? "  Downloading the v" + rel.version + " source (about 140 MB)."
+                   : "  Updating the source from v" + have + " to v" + rel.version + ".");
+  auto log = [this](const std::string& l) { Log(l); };
+  const fs::path zip = paths_.work / "download" / ("source-v" + rel.version + ".zip");
+  if (Download(rel.source_url, zip, log, &cancel_) != 0) return false;
+  if (!rel.source_sha256.empty()) {
+    const std::string got = Sha256File(zip);
+    if (got != rel.source_sha256) {
+      Log("  ! the download does not match this release (SHA-256 " + got + ", expected " + rel.source_sha256 + ")");
+      return false;
+    }
+    Log("  SHA-256 matches");
+  }
+  const fs::path staging = paths_.work / "new";  // short: Windows paths stop at 260 characters
+  std::error_code ec;
+  fs::remove_all(staging, ec);
+  if (!Extract(zip, staging)) return false;
+  // The zip holds one top folder; its contents become the install folder's.
+  fs::path top = staging;
+  int dirs = 0, others = 0;
+  for (auto& e : fs::directory_iterator(staging, ec)) (e.is_directory() ? dirs : others)++, top = e.path();
+  if (dirs != 1 || others != 0) top = staging;
+  if (!fs::exists(top / "project" / "CMakeLists.txt")) {
+    Log("  ! the download is not an N+ Overclocked source tree");
+    return false;
+  }
+  if (!ApplySourceTree(top, paths_.root, rel.version, log, &cancel_)) return false;
+  fs::remove_all(staging, ec);
+  fs::remove(zip, ec);
+  SetStep(0, StepState::kRunning, "v" + rel.version);
+  return true;
+}
+
+bool Pipeline::StepTools(bool install) {
   Tools t = CheckTools();
+#if defined(_WIN32)
+  if (!t.ok && install && (t.vs.empty() || t.clang.empty() || t.problems.find("Clang") != std::string::npos ||
+                           t.cmake.empty() || t.ninja.empty())) {
+    int rc = InstallBuildTools(paths_.work, [this](const std::string& l) { Log(l); }, &cancel_);
+    if (rc != 0 && rc != 3010) {
+      SetStep(1, StepState::kFailed, "Build Tools install failed");
+      return false;
+    }
+    t = CheckTools();
+  }
+#else
+  (void)install;
+#endif
   for (auto* v : {&t.vs, &t.clang, &t.cmake, &t.ninja, &t.unzip})
     if (!v->empty()) Log("  " + *v);
   if (!t.ok) {
@@ -300,20 +366,20 @@ bool Pipeline::StepTools() {
     std::string l;
     while (std::getline(ss, l)) Log("  ! " + l);
   }
-  SetStep(0, t.ok ? StepState::kRunning : StepState::kFailed, t.ok ? t.clang : "missing tools");
+  SetStep(1, t.ok ? StepState::kRunning : StepState::kFailed, t.ok ? t.clang : "missing tools");
   return t.ok;
 }
 
 bool Pipeline::StepInputs() {
   auto games = ZipsIn(paths_.game_dir);
   if (games.empty()) {
-    Log("  ! Put the N+ XBLA zip in " + paths_.game_dir.string());
-    SetStep(1, StepState::kFailed, "no zip in game/");
+    Log("  ! Choose your N+ XBLA zip on the Setup tab (it is copied to " + paths_.game_dir.string() + ")");
+    SetStep(2, StepState::kFailed, "no game zip");
     return false;
   }
   if (games.size() > 1) Log("  more than one zip in game/; using " + games.front().filename().string());
   auto dlcs = ZipsIn(paths_.dlc_dir);
-  SetStep(1, StepState::kRunning, std::to_string(dlcs.size()) + " DLC zip(s)");
+  SetStep(2, StepState::kRunning, std::to_string(dlcs.size()) + " DLC zip(s)");
   Log("  game: " + games.front().filename().string());
   for (auto& d : dlcs) Log("  dlc:  " + d.filename().string());
   return true;
@@ -336,7 +402,7 @@ bool Pipeline::StepUnpack() {
     Log("  ! Title ID " + Hex(info.title_id, 8) + " is not N+ (5841085C)");
     return false;
   }
-  SetStep(2, StepState::kRunning, info.display_name);
+  SetStep(3, StepState::kRunning, info.display_name);
   return true;
 }
 
@@ -369,8 +435,8 @@ bool Pipeline::StepDlc() {
     Log("  installed \"" + info.display_name + "\" as " + pkg.filename().string());
     ++installed;
   }
-  SetStep(3, StepState::kRunning, std::to_string(installed) + " installed");
-  if (installed == 0) SetStep(3, StepState::kSkipped, "no DLC");
+  SetStep(4, StepState::kRunning, std::to_string(installed) + " installed");
+  if (installed == 0) SetStep(4, StepState::kSkipped, "no DLC");
   return true;
 }
 
@@ -385,7 +451,7 @@ bool Pipeline::StepSdk(bool force) {
   };
   const bool patches_current = read_all(patches) == read_all(stamp);
   if (!force && fs::exists(paths_.rexglue_tool) && patches_current) {
-    SetStep(4, StepState::kSkipped, "already built");
+    SetStep(5, StepState::kSkipped, "already built");
     return true;
   }
   if (!force && fs::exists(paths_.rexglue_tool)) Log("  The project's SDK patches changed; rebuilding the SDK.");
@@ -416,9 +482,9 @@ bool Pipeline::StepDumpGame() {
   if (size != kExpectedXexSize || hash != kExpectedXexFnv1a) {
     Log("  ! default.xex differs from the build this project targets (size " + std::to_string(size) + ", hash " +
         Hex(hash, 16) + "). Codegen may need manifest entries and the hook addresses will not match.");
-    SetStep(5, StepState::kRunning, "unknown default.xex build");
+    SetStep(6, StepState::kRunning, "unknown default.xex build");
   } else {
-    SetStep(5, StepState::kRunning, "default.xex v0.0.1.4 (matches)");
+    SetStep(6, StepState::kRunning, "default.xex v0.0.1.4 (matches)");
   }
   return true;
 }

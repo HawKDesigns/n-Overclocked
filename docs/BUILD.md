@@ -90,3 +90,34 @@ extension-less STFS files from the level pack zips.
 The project also builds on Linux with Clang 20 (`linux-amd64` presets). The native
 renderer uses Plume's Vulkan backend there. This is how the code in this repository
 was compile-tested; Windows 11 is the target.
+
+## Making a release
+
+Push a tag that looks like `v1.0` or `v1.2.3`:
+
+```
+git tag v1.0
+git push origin v1.0
+```
+
+`.github/workflows/release.yml` then runs on GitHub's Windows machine:
+
+1. `git archive` makes `NPlusOverclocked-source-v1.0.zip` from the tagged commit, and its SHA-256 is taken.
+2. The launcher is built with `-DNPLUS_RELEASE=ON`, the version, and that zip's download address and
+   SHA-256. The C++ runtime is linked in and the build machine's folder names are left out, so
+   `NPlusLauncher.exe` is a single file.
+3. Both files are attached to the GitHub release for the tag (created with `.github/release-notes.md`
+   plus GitHub's generated change list, or added to a release you already drafted).
+
+A release launcher only ever installs the source of its own release, and refuses a download whose
+SHA-256 differs. To rebuild a tag, run the workflow by hand (Actions → Release → Run workflow).
+
+To try a release launcher locally, point it at any zip of the source tree:
+
+```
+cmake -S launcher -B launcher\build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DNPLUS_RELEASE=ON ^
+  -DNPLUS_VERSION=0.0.1 -DNPLUS_SOURCE_URL=file:///C:/path/to/source.zip -DNPLUS_SOURCE_SHA256=<sha256>
+```
+
+Run the result from outside the source tree (a launcher inside a source tree builds that tree instead).
+

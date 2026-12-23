@@ -4,6 +4,8 @@ Everything in `thirdparty/` is included with its git history removed. Each proje
 The upstream `.gitignore` files are removed too: without the submodules' own repositories their rules would
 keep sources the build needs (FFmpeg's `config.h`, SIMDe's NEON headers, SDL's shader sources, ...) out of a
 commit. The SDK's build output (`thirdparty/rexglue-sdk/out/`) is ignored by the top-level `.gitignore`.
+libmspack's `cabextract/mspack/` held symbolic links to its own `libmspack/mspack/` sources; they are
+plain copies here, because Windows cannot always unpack or check out symbolic links.
 
 Two small changes let the ReXGlue SDK configure without git metadata, both marked `NPlusRecomp:` in the source:
 `thirdparty/rexglue-sdk/thirdparty/CMakeLists.txt` accepts a populated submodule folder without a `.git` entry, and

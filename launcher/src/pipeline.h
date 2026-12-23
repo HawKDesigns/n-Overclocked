@@ -28,6 +28,7 @@ struct Paths {
   std::filesystem::path sdk_dir, sdk_install, project_dir, project_build, game_exe;
   std::filesystem::path dxc, rexglue_tool, fxconv_tool;
   std::string preset;  // win-amd64 | linux-amd64
+  bool managed_source = false;  // a release launcher: root is its install folder and it fetches the source
 };
 
 Paths MakePaths(const std::filesystem::path& root);
@@ -36,6 +37,7 @@ struct BuildOptions {
   bool rebuild_sdk = false;
   bool clean_game = false;
   bool xenos_fallback = true;
+  bool install_tools = false;  // install Visual Studio Build Tools if the toolchain check fails
 };
 
 class Pipeline {
@@ -63,7 +65,8 @@ class Pipeline {
 
  private:
   void Worker(BuildOptions options, Config config);
-  bool StepTools();
+  bool StepSource();
+  bool StepTools(bool install);
   bool StepInputs();
   bool StepUnpack();
   bool StepDlc();
